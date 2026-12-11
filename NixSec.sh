@@ -7,7 +7,7 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) ))
 fi
 set -uo pipefail
 
-NIXSEC_VERSION="1.1.1"
+NIXSEC_VERSION="1.1.2"
 NIXSEC_AUTHOR="clevergod"
 LIMITED_COVERAGE_NOTE="Running without root. Checks that require elevated access may be skipped. Rerun with sudo for fuller coverage."
 SELF_PATH="$0"
@@ -1891,6 +1891,11 @@ check_logging() {
     fi
 }
 
+mode_has_bits() {
+    local mode="$1" mask="$2"
+    [[ "$mode" =~ ^[0-7]{1,4}$ ]] && (( (8#$mode & mask) != 0 ))
+}
+
 check_secrets() {
     section_on secrets || return 0
     hdr "EXPOSED SECRETS"
@@ -1901,8 +1906,8 @@ check_secrets() {
     while read -r kf; do
         [ -f "$kf" ] || continue
         [ -L "$kf" ] && continue
-        local kp; kp=$(stat -c '%a' "$kf")
-        case "${kp: -1}" in 0|4) continue ;; esac
+        local kp; kp=$(file_perm "$kf")
+        mode_has_bits "$kp" 0004 || continue
         if grep -qE 'BEGIN (RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY' "$kf" 2>/dev/null; then
             keys="$keys $kf($kp)"
         elif printf '%s' "$kf" | grep -qE '/(id_rsa|id_ed25519|id_ecdsa|id_dsa|id_xmss)$'; then
@@ -1926,15 +1931,15 @@ EOF
     for f in /root/.netrc /root/.git-credentials /root/.npmrc /root/.pypirc /root/.docker/config.json; do
         [ -f "$f" ] || continue
         local p; p=$(file_perm "$f")
-        [ "${p: -1}" = "0" ] || [ "${p: -1}" = "4" ] || credfiles="$credfiles $f($p)"
+        mode_has_bits "$p" 0044 && credfiles="$credfiles $f($p)"
     done
     for f in /home/*/.netrc /home/*/.git-credentials /home/*/.npmrc; do
         [ -f "$f" ] || continue
         local p; p=$(file_perm "$f")
-        [ "${p: -1}" = "0" ] || [ "${p: -1}" = "4" ] || credfiles="$credfiles $f($p)"
+        mode_has_bits "$p" 0044 && credfiles="$credfiles $f($p)"
     done
     if [ -n "$(trim "$credfiles")" ]; then
-        res HIGH secrets SEC-02 "Credential file readable by others" "$(trim "$credfiles")" \
+        res HIGH secrets SEC-02 "Credential file readable by group or others" "$(trim "$credfiles")" \
             "chmod 600 and rotate whatever token it holds." ""
     else
         res PASS secrets SEC-02 "Credential dotfiles are private" "" "" ""
@@ -1945,7 +1950,7 @@ EOF
     while read -r f; do
         [ -f "$f" ] || continue
         local p; p=$(file_perm "$f")
-        case "${p: -1}" in 4|0) continue ;; esac
+        mode_has_bits "$p" 0044 || continue
         if grep -qiE '(PASS|SECRET|TOKEN|KEY|PASSWORD|API)[A-Z_]*\s*=' "$f" 2>/dev/null; then
             envs="$envs $f($p)"
         fi
@@ -1953,7 +1958,7 @@ EOF
 $(find $scan_roots -xdev -maxdepth 4 -name '.env' -type f 2>/dev/null | head -25)
 EOF
     if [ -n "$(trim "$envs")" ]; then
-        res MEDIUM secrets SEC-03 ".env file(s) with secret-looking values, readable by others" "$(trim "$envs")" \
+        res MEDIUM secrets SEC-03 ".env file(s) with secret-looking values, readable by group or others" "$(trim "$envs")" \
             "chmod 600 and keep application config out of world-readable paths." ""
     else
         res PASS secrets SEC-03 "No loose .env files detected" "" "" ""
@@ -1973,7 +1978,7 @@ EOF
     local leakbad=""
     for f in $leaked; do
         local p; p=$(file_perm "$f")
-        case "${p: -1}" in 4|0) : ;; *) leakbad="$leakbad $f($p)" ;; esac
+        mode_has_bits "$p" 0004 && leakbad="$leakbad $f($p)"
     done
     if [ -n "$(trim "$leakbad")" ]; then
         res MEDIUM secrets SEC-05 "Private key block in a readable config file" "$(trim "$leakbad")" "Move to a secrets store or chmod 600." ""
